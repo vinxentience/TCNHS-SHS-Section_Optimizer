@@ -1,0 +1,6 @@
+{
+  "name": "TCNHS SHS Section Optimizer",
+  "description": "An intelligent student sectioning tool that balances sections based on GPA, count, and performance metrics using constraint optimization.",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}
