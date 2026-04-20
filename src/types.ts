@@ -17,8 +17,12 @@ export interface SectionCapacity {
 }
 
 export interface Student {
-  student_id: string;
-  name: string;
+  lrn: string;
+  first_name: string;
+  middle_name?: string;
+  last_name: string;
+  extension?: string;
+  sex: "Male" | "Female";
   gpa: number;
   session: "Morning" | "Afternoon";
   pathway: string;

@@ -9,7 +9,7 @@ import path from "path";
 import multer from "multer";
 import * as XLSX from "xlsx";
 import cors from "cors";
-import { Student, PathwayConfig, SectionCapacity, SectionConfig } from "./src/types";
+import { Student, PathwayConfig, SectionCapacity } from "./src/types";
 import { optimizeBatch } from "./src/lib/optimizer";
 
 const DEFAULT_SECTIONS: PathwayConfig = {
@@ -70,58 +70,6 @@ async function startServer() {
     res.json({ config: sectionsConfig, capacities: sectionCapacities });
   });
 
-  app.post("/api/sections", (req, res) => {
-    const { pathway, name, session, capacity } = req.body;
-    if (!pathway || !name || !session) return res.status(400).json({ error: "Missing required fields" });
-    
-    if (!sectionsConfig[pathway]) sectionsConfig[pathway] = [];
-    sectionsConfig[pathway].push({ name, session });
-    sectionCapacities[name] = capacity || 50;
-    res.json({ message: "Section added" });
-  });
-
-  app.put("/api/sections/:name", (req, res) => {
-    const oldName = req.params.name;
-    const { pathway, name, session, capacity } = req.body;
-    
-    // Find and update in config
-    let found = false;
-    for (const p in sectionsConfig) {
-      const idx = sectionsConfig[p].findIndex(s => s.name === oldName);
-      if (idx !== -1) {
-        if (p !== pathway) {
-          sectionsConfig[p].splice(idx, 1);
-          if (!sectionsConfig[pathway]) sectionsConfig[pathway] = [];
-          sectionsConfig[pathway].push({ name, session });
-        } else {
-          sectionsConfig[p][idx] = { name, session };
-        }
-        found = true;
-        break;
-      }
-    }
-
-    if (!found) return res.status(404).json({ error: "Section not found" });
-
-    delete sectionCapacities[oldName];
-    sectionCapacities[name] = capacity || 50;
-    res.json({ message: "Section updated" });
-  });
-
-  app.delete("/api/sections/:name", (req, res) => {
-    const name = req.params.name;
-    for (const p in sectionsConfig) {
-      const idx = sectionsConfig[p].findIndex(s => s.name === name);
-      if (idx !== -1) {
-        sectionsConfig[p].splice(idx, 1);
-        if (sectionsConfig[p].length === 0) delete sectionsConfig[p];
-        break;
-      }
-    }
-    delete sectionCapacities[name];
-    res.json({ message: "Section deleted" });
-  });
-
   app.get("/api/students", (req, res) => {
     res.json(Array.from(students.values()));
   });
@@ -142,24 +90,28 @@ async function startServer() {
       let added = 0;
 
       data.forEach((row: any) => {
-        const studentId = String(row.student_id || row["Student ID"] || "");
-        if (!studentId) return;
+        const lrn = String(row.lrn || row["LRN"] || row.student_id || row["Student ID"] || "");
+        if (!lrn) return;
 
         const student: Student = {
-          student_id: studentId,
-          name: row.name || row["Name"] || "Unknown",
+          lrn,
+          first_name: row.first_name || row["First Name"] || "Unknown",
+          middle_name: row.middle_name || row["Middle Name"] || "",
+          last_name: row.last_name || row["Last Name"] || "Unknown",
+          extension: row.extension || row["Extension"] || "",
+          sex: (row.sex || row["Sex"] || "Male") as "Male" | "Female",
           gpa: parseFloat(row.gpa || row["GPA"] || "0"),
           session: (row.session || row["Session"] || "Morning") as any,
           pathway: row.pathway || row["Pathway"] || "General",
           section: row.section || row["Assigned Section"] || undefined
         };
 
-        if (students.has(studentId)) {
+        if (students.has(lrn)) {
           overrides++;
         } else {
           added++;
         }
-        students.set(studentId, student);
+        students.set(lrn, student);
       });
 
       res.json({ message: "Import successful", added, overrides });
@@ -193,16 +145,61 @@ async function startServer() {
       const wb = XLSX.utils.book_new();
 
       // Master Sheet: All Assignments
-      const allData = optimizationResults.assignments.map(s => ({
-        "Student ID": s.student_id,
-        "Name": s.name,
-        "GPA": s.gpa,
-        "Pathway": s.pathway,
-        "Session": s.session,
-        "Assigned Section": s.section || "Unassigned"
-      }));
+      const allData = [...optimizationResults.assignments]
+        .sort((a, b) => a.last_name.localeCompare(b.last_name))
+        .map(s => ({
+          "LRN": s.lrn,
+          "Last Name": s.last_name,
+          "First Name": s.first_name,
+          "Middle Name": s.middle_name || "",
+          "Extension": s.extension || "",
+          "Sex": s.sex,
+          "GPA": s.gpa,
+          "Pathway": s.pathway,
+          "Session": s.session,
+          "Assigned Section": s.section || "Unassigned"
+        }));
       const wsAll = XLSX.utils.json_to_sheet(allData);
       XLSX.utils.book_append_sheet(wb, wsAll, "All Assignments");
+
+      // Analytics Summary Sheet
+      const pool = optimizationResults.assignments;
+      const globalAvgGpa = pool.reduce((acc, s) => acc + s.gpa, 0) / pool.length;
+      const globalTopStudents = pool.filter(s => s.gpa >= 90).length;
+      const globalTopRatio = (globalTopStudents / pool.length) * 100;
+
+      const sectionList = Array.from(new Set(pool.map(s => s.section))).filter(Boolean) as string[];
+      const sectionStats = sectionList.map(name => {
+        const assigned = pool.filter(s => s.section === name);
+        const count = assigned.length;
+        const avgGpa = count > 0 ? assigned.reduce((acc, s) => acc + s.gpa, 0) / count : 0;
+        const top = assigned.filter(s => s.gpa >= 90).length;
+        const strength = count > 0 ? (top / count) * 100 : 0;
+        const capacity = sectionCapacities[name] || 50;
+        return { name, count, capacity, avgGpa, strength, top };
+      });
+
+      const analyticsData = [
+        ["GLOBAL ACADEMIC PERFORMANCE"],
+        ["Average GPA", globalAvgGpa.toFixed(2)],
+        ["Academic Achievers (GPA >= 90)", globalTopStudents],
+        ["Academic Strength Ratio", `${globalTopRatio.toFixed(1)}%`],
+        [],
+        ["POPULATION RANKING"],
+        ["Section Name", "Student Count", "Capacity", "Utilization"],
+        ...[...sectionStats].sort((a,b) => b.count - a.count).map(s => [s.name, s.count, s.capacity, `${((s.count/s.capacity)*100).toFixed(1)}%`]),
+        [],
+        ["ACADEMIC LEADERBOARD (By Avg GPA)"],
+        ["Rank", "Section Name", "Average GPA"],
+        ...[...sectionStats].sort((a,b) => b.avgGpa - a.avgGpa).map((s, i) => [i + 1, s.name, s.avgGpa.toFixed(2)]),
+        [],
+        ["STRENGTH RANKING (By % of Achievers)"],
+        ["Rank", "Section Name", "Honor Students (GPA >= 90)", "Strength %"],
+        ...[...sectionStats].sort((a,b) => b.strength - a.strength).map((s, i) => [i + 1, s.name, s.top, `${s.strength.toFixed(1)}%`]),
+      ];
+
+      const wsAnalytics = XLSX.utils.aoa_to_sheet(analyticsData);
+      XLSX.utils.book_append_sheet(wb, wsAnalytics, "Analytics Summary");
 
       // Individual Sheets: Per Section
       const sections = Array.from(new Set(optimizationResults.assignments.map(s => s.section || "Unassigned")));
@@ -223,18 +220,25 @@ async function startServer() {
           ["Max Capacity", capacity],
           ["Utilization", `${((count / (capacity as number)) * 100).toFixed(1)}%`],
           ["Average GPA", avgGpa],
-          ["Academic Strength (GPA >= 90)", `${topRatio}%`],
+          ["Academic Achievers (GPA >= 90)", topStudents],
+          ["Academic Strength (% Achievers)", `${topRatio}%`],
           [],
-          ["Student ID", "Name", "GPA", "Pathway", "Session"]
+          ["LRN", "Last Name", "First Name", "Middle Name", "Extension", "Sex", "GPA", "Pathway", "Session"]
         ];
 
-        const rowData = sectionStudents.map((s: Student) => [
-          s.student_id,
-          s.name,
-          s.gpa,
-          s.pathway,
-          s.session
-        ]);
+        const rowData = [...sectionStudents]
+          .sort((a, b) => a.last_name.localeCompare(b.last_name))
+          .map((s: Student) => [
+            s.lrn,
+            s.last_name,
+            s.first_name,
+            s.middle_name || "",
+            s.extension || "",
+            s.sex,
+            s.gpa,
+            s.pathway,
+            s.session
+          ]);
 
         const wsSection = XLSX.utils.aoa_to_sheet([...analysisData, ...rowData]);
         

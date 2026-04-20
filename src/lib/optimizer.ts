@@ -113,7 +113,7 @@ export function optimizeBatch(
         s.pathway === p && 
         s.session.toLowerCase() === sess.toLowerCase() && 
         s.section &&
-        toAssign.some(ta => ta.student_id === s.student_id) // ONLY SWAP NEWLY ASSIGNED
+        toAssign.some(ta => ta.lrn === s.lrn) // ONLY SWAP NEWLY ASSIGNED
       );
       
       if (pool.length < 2) continue;
